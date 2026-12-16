@@ -58,8 +58,97 @@
       overflow-wrap: anywhere;
     }
   </style>
+<script>
+  (() => {
+    const prefix = "[SDK Debug]";
+    const sdkUrl = "https://sdk.digital.eu.alchemer.com/v1/apps/6b231cbd8a658500708b9fc5/websdk";
+    const safeUrl = value => {
+      try {
+        const url = new URL(value, location.href);
+        return url.origin + url.pathname;
+      } catch { return "[unknown URL]"; }
+    };
+    console.info(prefix, "Page origin:", location.origin, "SDK URL:", sdkUrl);
+    window.addEventListener("error", event => {
+      if (event.target !== window) {
+        console.error(prefix, "Resource failed:", safeUrl(event.target.src || event.target.href));
+      } else {
+        console.error(prefix, "JavaScript error:", event.message, event.filename, event.lineno, event.error);
+      }
+    }, true);
+    window.addEventListener("unhandledrejection", event => {
+      console.error(prefix, "Unhandled promise rejection:", event.reason);
+    });
+    const originalFetch = window.fetch;
+    if (originalFetch) {
+      window.fetch = async function (...args) {
+        const url = safeUrl(args[0]?.url || args[0]);
+        console.info(prefix, "Fetch:", args[1]?.method || args[0]?.method || "GET", url);
+        try {
+          const response = await originalFetch.apply(this, args);
+          console[response.ok ? "info" : "error"](prefix, "Fetch response:", response.status, response.statusText, url);
+          return response;
+        } catch (error) {
+          console.error(prefix, "Fetch failed (network or CORS):", url, error);
+          throw error;
+        }
+      };
+    }
+    const requests = new WeakMap();
+    const originalOpen = XMLHttpRequest.prototype.open;
+    const originalSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url, ...args) {
+      const result = originalOpen.call(this, method, url, ...args);
+      requests.set(this, { method, url: safeUrl(url) });
+      return result;
+    };
+    XMLHttpRequest.prototype.send = function (...args) {
+      const request = requests.get(this);
+      console.info(prefix, "XHR:", request);
+      this.addEventListener("loadend", () => {
+        console[this.status >= 200 && this.status < 400 ? "info" : "error"](prefix, "XHR response:", this.status, this.statusText, request);
+      }, { once: true });
+      return originalSend.apply(this, args);
+    };
+    window.sdkScriptLoaded = () => {
+      console.info(prefix, "SDK script loaded:", sdkUrl, "Version:", window.ApptentiveSDK?.version);
+    };
+    window.sdkScriptFailed = () => {
+      console.error(prefix, "SDK script failed to load:", sdkUrl, "Check Network tab for HTTP status (including 403).");
+    };
+    window.checkSDK = () => {
+      const sdk = window.ApptentiveSDK;
+      console.info(prefix, "SDK state:", { present: !!sdk, loaderFlag: sdk?.loaded, version: sdk?.version, queuedCalls: Array.isArray(sdk) ? sdk.length : undefined });
+    };
+    window.addEventListener("load", () => {
+      window.checkSDK();
+      setTimeout(window.checkSDK, 3000);
+    });
+    window.testSDKUrl = async () => {
+      try {
+        const response = await fetch(sdkUrl, { cache: "no-store" });
+        console[response.ok ? "info" : "error"](prefix, "SDK URL test:", response.status, response.statusText);
+      } catch (error) {
+        console.error(prefix, "SDK URL test could not read HTTP status. Check Network tab; CORS may block fetch even when script loading works.", error);
+      }
+    };
+    window.callSDK = (method, ...args) => {
+      console.info(prefix, "SDK call:", method, ...args);
+      try {
+        const result = window.ApptentiveSDK[method](...args);
+        if (result && typeof result.then === "function") {
+          Promise.resolve(result).then(value => console.info(prefix, "SDK call resolved:", method, value === undefined ? "undefined" : typeof value), error => console.error(prefix, "SDK call rejected:", method, error));
+        } else {
+          console.info(prefix, "SDK call returned:", method, result === window.ApptentiveSDK ? "SDK object (possibly queued)" : typeof result);
+        }
+      } catch (error) {
+        console.error(prefix, "SDK call failed:", method, error);
+      }
+    };
+  })();
+</script>
 <script>(function initApptentiveSDK(){var ApptentiveSDK=window.ApptentiveSDK=window.ApptentiveSDK||[];if(!ApptentiveSDK.version){if(!ApptentiveSDK.loaded){ApptentiveSDK.loaded=true;ApptentiveSDK.methods=["buildDevice","createConversation","createMessage","engage","getSegments","identifyPerson","setOption","setPageName","showInteraction","showMessageCenter","updatePerson"];ApptentiveSDK.factory=function factory(t){return function f(){for(var _len=arguments.length,args=new Array(_len),_key=0;_key<_len;_key++){args[_key]=arguments[_key]}var e=Array.prototype.slice.call(args);e.unshift(t);ApptentiveSDK.push(e);return ApptentiveSDK}};for(var i=0;i<ApptentiveSDK.methods.length;i++){var method=ApptentiveSDK.methods[i];ApptentiveSDK[method]=ApptentiveSDK.factory(method)}ApptentiveSDK.LOADER_VERSION="1.0.0"}}})();</script>
-<script async src="https://sdk.digital.eu.alchemer.com/v1/apps/6b231cbd8a658500708b9fc5/websdk"></script>
+<script async src="https://sdk.digital.eu.alchemer.com/v1/apps/6b231cbd8a658500708b9fc5/websdk" onload="sdkScriptLoaded()" onerror="sdkScriptFailed()"></script>
 </head>
 <body>
   <main>
@@ -73,6 +162,8 @@
         <button type="button" data-event="event_1">Event 1</button>
         <button type="button" data-event="event_2">Event 2</button>
         <button type="button" data-event="event_3">Event 3</button>
+        <button type="button" onclick="testSDKUrl()">Test SDK URL</button>
+        <button type="button" onclick="checkSDK()">Check SDK State</button>
         <button type="button" id="message-center">Open Message Center</button>
       </div>
       <p id="sdk-status" role="status">Ready to test</p>
@@ -81,12 +172,12 @@
       document.querySelectorAll(".sdk-buttons [data-event]").forEach(button => {
         button.addEventListener("click", () => {
           const event = button.dataset.event;
-          ApptentiveSDK.engage(event);
+          callSDK("engage", event);
           document.getElementById("sdk-status").textContent = "Event requested: " + event;
         });
       });
       document.getElementById("message-center").addEventListener("click", () => {
-        ApptentiveSDK.showMessageCenter();
+        callSDK("showMessageCenter");
         document.getElementById("sdk-status").textContent = "Message Center requested";
       });
     </script>
